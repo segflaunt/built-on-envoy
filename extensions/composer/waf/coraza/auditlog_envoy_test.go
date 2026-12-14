@@ -294,6 +294,8 @@ func TestEnvoyWriter_Coraza(t *testing.T) {
 
 	t.Run("JSON is accepted and warns at load", func(t *testing.T) {
 		f := installFakeEnvoyLog(t)
+		// The warning is a zap entry: it reaches the fake with log_to_envoy only. The records need no setting.
+		logger.LogEntriesToEnvoy()
 		waf, err := newWAFWithEnvoyWriter(t, "SecAuditLogFormat JSON", "SecAuditLogParts AHKZ")
 		require.NoError(t, err)
 		f.mu.Lock()

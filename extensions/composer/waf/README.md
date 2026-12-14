@@ -14,14 +14,16 @@ The WAF resolves rule files from five layered filesystems (first match wins):
 
 ## Logs
 
-- `logger/` sends each zap entry to Envoy's application log with one module log call, through the handle that the
-  filter config's `Create` installs with `logger.UseEnvoyLog`; before the first `Create`, entries go to stderr. The
-  entry is always an argument of the call, never its format string: the SDK formats the message with `fmt.Sprintf`.
-  Tests that call `Create` put the logger back on stderr in a cleanup, so that no later test logs through the mock
-  of a finished one.
+- Every filter config's `Create` installs its handle with `logger.UseEnvoyLog`. `logger.LogLine` logs through it,
+  and `logger/` sends each zap entry through it with one module log call once a filter config has set
+  `log_to_envoy` (`Create` then calls `logger.LogEntriesToEnvoy`, which nothing undoes); otherwise entries go to
+  stderr. The entry is always an argument of the call, never its format string: the SDK formats the message with
+  `fmt.Sprintf`. Tests that call `Create` put the logger back on stderr in a cleanup (`logger.UseEnvoyLog(nil)` also
+  forgets `log_to_envoy`), so that no later test logs through the mock of a finished one.
 - `coraza/auditlog_envoy.go` registers the `envoy` audit log writer (`SecAuditLogType envoy`) in Coraza's writer
-  registry from an `init()`.
-- The user-facing behaviour of both is described under "Coraza logs" in the [manifest](./manifest.yaml). That text
+  registry from an `init()`. It logs with `logger.LogLine`, so it does not need `log_to_envoy`.
+- The user-facing behaviour of both is described under "Coraza logs" and "Log to Envoy" in the
+  [manifest](./manifest.yaml). That text
   says what `@coraza.conf`'s `SecAuditLogParts` gives with the `envoy` writer, and `TestEnvoyWriter_Coraza` checks
   it: update both when the parts change.
 

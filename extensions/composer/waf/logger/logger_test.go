@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 
@@ -88,11 +90,12 @@ func (f *fakeEnvoy) get() []fakeCall {
 	return append([]fakeCall(nil), f.calls...)
 }
 
-// installFake installs a fake Envoy log until t ends.
+// installFake installs a fake Envoy log, with the zap entries sent to it as log_to_envoy does, until t ends.
 func installFake(t *testing.T) *fakeEnvoy {
 	t.Helper()
 	f := &fakeEnvoy{}
 	UseEnvoyLog(f)
+	LogEntriesToEnvoy()
 	t.Cleanup(func() { UseEnvoyLog(nil) })
 	return f
 }
@@ -182,6 +185,7 @@ func TestLogger_BeforeInstall(t *testing.T) {
 
 	// Installing and removing the handle switches the same logger over and back.
 	UseEnvoyLog(f)
+	LogEntriesToEnvoy()
 	l.Info("installed")
 	UseEnvoyLog(nil)
 	l.Info("removed")
@@ -216,4 +220,66 @@ func TestLogger_ProductionSamplingKept(t *testing.T) {
 	}
 	require.Less(t, len(f.get()), 300)
 	require.GreaterOrEqual(t, len(f.get()), 100)
+}
+
+func TestLogger_EntriesToEnvoyOnlyWhenAsked(t *testing.T) {
+	f := &fakeEnvoy{}
+	l, out := newTestLogger(t, false)
+	UseEnvoyLog(f)
+	t.Cleanup(func() { UseEnvoyLog(nil) })
+
+	// A handle alone, as every filter config's Create installs it: the entries stay on stderr.
+	l.Info("handle only")
+	require.Empty(t, f.get())
+	require.Contains(t, readFile(t, out), "handle only")
+
+	// log_to_envoy: from now on through Envoy, and nothing more on stderr.
+	LogEntriesToEnvoy()
+	l.Info("asked")
+	require.Len(t, f.get(), 1)
+	require.Contains(t, f.get()[0].message, "asked")
+	require.NotContains(t, readFile(t, out), "asked")
+
+	// Installing another handle does not turn it off.
+	g := &fakeEnvoy{}
+	UseEnvoyLog(g)
+	l.Info("still asked")
+	require.Len(t, g.get(), 1)
+	require.NotContains(t, readFile(t, out), "still asked")
+
+	// Only UseEnvoyLog(nil), which tests use to restore the process-wide state, forgets it.
+	UseEnvoyLog(nil)
+	UseEnvoyLog(f)
+	l.Info("forgotten")
+	require.Len(t, f.get(), 1)
+	require.Contains(t, readFile(t, out), "forgotten")
+}
+
+// The stderr output without log_to_envoy is what the logger wrote before it could log through Envoy: the same lines
+// as a logger built from the same config by zap alone, a handle installed or not.
+func TestLogger_StderrAsBefore(t *testing.T) {
+	logAll := func(l *Logger) {
+		l.Info("info entry", zap.String("k", "v"))
+		l.With(zap.Int("n", 1)).Warn("warn entry")
+		l.Error("error entry %27")
+		_ = l.Sync()
+	}
+	ts := regexp.MustCompile(`"ts":[0-9.e+]+`)
+	cfg := newConfig(false)
+	before := filepath.Join(t.TempDir(), "before")
+	cfg.OutputPaths = []string{before}
+	zl, err := cfg.Build()
+	require.NoError(t, err)
+	logAll(zl)
+
+	f := &fakeEnvoy{}
+	UseEnvoyLog(f)
+	t.Cleanup(func() { UseEnvoyLog(nil) })
+	l, out := newTestLogger(t, false)
+	logAll(l)
+
+	want := ts.ReplaceAllString(readFile(t, before), `"ts":0`)
+	require.Equal(t, 3, strings.Count(want, "\n"))
+	require.Equal(t, want, ts.ReplaceAllString(readFile(t, out), `"ts":0`))
+	require.Empty(t, f.get())
 }

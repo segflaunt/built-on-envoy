@@ -42,20 +42,30 @@ type EnvoyLogger interface {
 
 type envoySink struct{ EnvoyLogger }
 
-// envoyLog is the handle entries are logged through, or nil to log them to stderr.
+// envoyLog is the handle that LogLine logs through, and the zap entries too once LogEntriesToEnvoy has been called.
+// While it is nil, both go to stderr.
 var envoyLog atomic.Pointer[envoySink]
 
-// UseEnvoyLog makes the logger write its entries to Envoy's application log through h from now on, and a nil h
-// makes it write them to stderr again. Any handle will do and it may be kept after its filter config is gone: at the
-// SDK version this module is built with, the Log method of every handle calls the same module-wide host log function
-// and reads no state from the handle.
+// entriesToEnvoy is set by LogEntriesToEnvoy and is never cleared, except by UseEnvoyLog(nil).
+var entriesToEnvoy atomic.Bool
+
+// UseEnvoyLog installs h as the handle that LogLine logs through, and the zap entries too once LogEntriesToEnvoy has
+// been called. Any handle will do and it may be kept after its filter config is gone: at the SDK version this module
+// is built with, the Log method of every handle calls the same module-wide host log function and reads no state from
+// the handle. A nil h puts everything back on stderr and forgets LogEntriesToEnvoy; only tests pass nil.
 func UseEnvoyLog(h EnvoyLogger) {
 	if h == nil {
 		envoyLog.Store(nil)
+		entriesToEnvoy.Store(false)
 		return
 	}
 	envoyLog.Store(&envoySink{h})
 }
+
+// LogEntriesToEnvoy sends the zap entries to Envoy's application log, through the handle UseEnvoyLog installed, from
+// now on and until the process exits. The logger is one per process, so the first filter config that asks for it
+// turns it on for all of them.
+func LogEntriesToEnvoy() { entriesToEnvoy.Store(true) }
 
 // TODO(wbpcode): may be we can remove this once the SDK provides the logger directly.
 func initLogger() {
@@ -126,8 +136,8 @@ func envoyEncoder(cfg *zap.Config) zapcore.Encoder {
 	return zapcore.NewJSONEncoder(ec)
 }
 
-// envoyCore writes each entry with one Envoy log call once UseEnvoyLog has installed a handle, and to the stderr core
-// zap built from the config before that.
+// envoyCore writes each entry with one Envoy log call once LogEntriesToEnvoy has been called and UseEnvoyLog has
+// installed a handle, and to the stderr core zap built from the config otherwise.
 type envoyCore struct {
 	stderr zapcore.Core
 	enc    zapcore.Encoder
@@ -152,7 +162,7 @@ func (c *envoyCore) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.Ch
 
 func (c *envoyCore) Write(e zapcore.Entry, fields []zapcore.Field) error { //nolint:gocritic // zapcore.Core signature
 	sink := envoyLog.Load()
-	if sink == nil {
+	if sink == nil || !entriesToEnvoy.Load() {
 		return c.stderr.Write(e, fields)
 	}
 	buf, err := c.enc.EncodeEntry(e, fields)

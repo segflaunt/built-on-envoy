@@ -690,6 +690,17 @@ List of Coraza SecLang directives. Each entry is a single directive string. Spec
 
 [↑ Top](#) | [↑ Coraza WAF Configuration](#coraza-waf) {/* if .SubProperties */}
 
+### log_to_envoy
+
+Send the WAF's own log lines (rule matches, Coraza's debug log, configuration messages) through Envoy's application log instead of writing them to stderr. The WAF has one logger per process: the first filter configuration that sets true turns it on for every WAF filter until Envoy exits, and a later configuration does not turn it off. Read from the filter configuration only: per-route configurations ignore it. Defaults to false. The default will change to true in a future release.
+
+| | |
+|---|---|
+| **Type** | `boolean` |
+| **Required** | No |
+
+[↑ Top](#) | [↑ Coraza WAF Configuration](#coraza-waf) {/* if .SubProperties */}
+
 ### metadata
 
 Settings of the dynamic metadata the WAF sets. Read from the filter configuration only: per-route configurations do not override them.

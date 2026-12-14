@@ -60,12 +60,12 @@ longDescription: |
 
   ## Coraza logs
 
-  The WAF's own logger (rule matches, Coraza's debug log, configuration messages) writes through Envoy's application
-  log, on Envoy's `dynamic_modules` logger, at the matching level, once the first filter configuration has loaded;
-  before that, it writes to stderr. Each line then carries Envoy's prefix, which has the time and the level, so the
-  entries leave out their own `ts` and `level` keys. Envoy also filters the entries by level: rule matches without a
-  severity, such as CRS's `949110`, and Coraza's debug log are logged at info, so under `-l warn` they appear only with
-  `--component-log-level dynamic_modules:info`.
+  The WAF's own logger (rule matches, Coraza's debug log, configuration messages) writes to stderr. With
+  `log_to_envoy: true` (see Log to Envoy below), it writes through Envoy's application log instead, on Envoy's
+  `dynamic_modules` logger, at the matching level. Each line then carries Envoy's prefix, which has the time and the
+  level, so the entries leave out their own `ts` and `level` keys. Envoy also filters the entries by level: rule
+  matches without a severity, such as CRS's `949110`, and Coraza's debug log are logged at info, so under `-l warn`
+  they appear only with `--component-log-level dynamic_modules:info`.
 
   `@coraza.conf` sets `SecDebugLogLevel 3` and no `SecDebugLog`. Coraza's debug log then goes through the WAF's own
   logger, next to the rule matches, and `SecDebugLogLevel` alone changes how much of it there is. To send it to a file
@@ -74,12 +74,13 @@ longDescription: |
   Do not point `SecAuditLog` at `/dev/stdout` or `/dev/stderr`, or `SecDebugLog` at `/dev/stdout`, when Envoy logs to
   the same stream: Coraza writes to it directly, not through Envoy, and when the stream is a pipe, as container output
   usually is, Coraza's records and Envoy's log lines can split each other. `SecDebugLog /dev/stderr` is the same as no
-  `SecDebugLog`: it goes through the WAF's logger. To get audit records on Envoy's stream, use `SecAuditLogType envoy`.
+  `SecDebugLog`: it goes through the WAF's logger. The WAF's logger is such a writer too unless `log_to_envoy` is
+  `true`. To get audit records on Envoy's stream, use `SecAuditLogType envoy`.
 
   ### Audit records in Envoy's log
 
-  `SecAuditLogType envoy` sends Coraza's audit records to Envoy's application log (not the access log), so that Envoy
-  stays the only writer on its log stream:
+  `SecAuditLogType envoy` sends Coraza's audit records to Envoy's application log (not the access log), so that they
+  add no writer to Envoy's log stream. It works with `log_to_envoy` set or not:
 
   ```json
   {
@@ -204,6 +205,32 @@ longDescription: |
 
   Note: the default will change to `true` in a future release. We recommend enabling it now and updating
   any rules that match the scheme or host in `REQUEST_URI` (use `REQUEST_HEADERS:Host` for the host).
+
+  ## Log to Envoy
+
+  The optional `log_to_envoy` setting controls where the WAF's own log lines (rule matches, Coraza's debug log,
+  configuration messages) go.
+
+  - `false` (default): to stderr, as before, next to Envoy's own log.
+  - `true`: through Envoy's application log, as described under Coraza logs, so that Envoy is the only writer on its
+    log stream.
+
+  The WAF has one logger per process, so the first filter configuration that sets `log_to_envoy: true` turns it on
+  for every WAF filter until Envoy exits; a later configuration without it, or with `false`, does not turn it off.
+  It is turned on once that configuration has been parsed, even if the configuration is then refused, for example
+  for a bad directive. What is logged while that first configuration is parsed, such as the `RESPONSE_ONLY` warning,
+  still goes to stderr.
+  Like `metrics` and `metadata`, the setting is read from the filter configuration only: per-route configurations
+  accept it and ignore it. `SecAuditLogType envoy` does not need it.
+
+  ```json
+  {
+    "log_to_envoy": true,
+    "directives": ["Include @coraza.conf", "Include @crs-setup.conf", "Include @owasp_crs/*.conf"]
+  }
+  ```
+
+  Note: the default will change to `true` in a future release.
 
   ## Metadata
 

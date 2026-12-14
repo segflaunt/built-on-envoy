@@ -87,7 +87,8 @@ func newWAFFactoryFromConfig(t *testing.T, ctrl *gomock.Controller, config map[s
 }
 
 // stderrLogOnCleanup makes the logger write to stderr again when t ends, undoing the Envoy log handle that a filter
-// config's Create installs, so that no later test logs through a mock of a finished test.
+// config's Create installs and the log_to_envoy it may have turned on, so that no later test logs through a mock of
+// a finished test.
 func stderrLogOnCleanup(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() { logger.UseEnvoyLog(nil) })
@@ -114,14 +115,18 @@ func Test_CreateLogsThroughEnvoy(t *testing.T) {
 	configHandle.EXPECT().DefineHistogram(gomock.Any()).Return(shared.MetricID(2), shared.MetricsSuccess).AnyTimes()
 	configHandle.EXPECT().DefineGauge(gomock.Any()).Return(shared.MetricID(3), shared.MetricsSuccess).AnyTimes()
 
-	config, err := json.Marshal(map[string]any{"directives": []string{
+	config, err := json.Marshal(map[string]any{"log_to_envoy": true, "directives": []string{
 		"SecDebugLogLevel 9", "SecMarker create-logs-through-envoy",
 	}})
 	require.NoError(t, err)
-	_, err = (&wafPluginConfigFactory{}).Create(configHandle, config)
-	stderrLogOnCleanup(t)
-	require.NoError(t, err)
-	logger.GetLogger().Warn("logged after Create")
+	stderr := captureStderr(t, func() {
+		_, err = (&wafPluginConfigFactory{}).Create(configHandle, config)
+		stderrLogOnCleanup(t)
+		require.NoError(t, err)
+		logger.GetLogger().Warn("logged after Create")
+	})
+	require.NotContains(t, stderr, "create-logs-through-envoy")
+	require.NotContains(t, stderr, "logged after Create")
 }
 
 func Test_CreateRefusalCountedWithEnvoyLog(t *testing.T) {
@@ -136,38 +141,46 @@ func Test_CreateRefusalCountedWithEnvoyLog(t *testing.T) {
 	configHandle.EXPECT().Log(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	expectConfigLoadFailed(configHandle, "directives")
 
-	config, err := json.Marshal(map[string]any{"directives": []string{
+	config, err := json.Marshal(map[string]any{"log_to_envoy": true, "directives": []string{
 		"SecDebugLogLevel 9", "SecMarker create-refusal-counted", "SecNoSuchDirective On",
 	}})
 	require.NoError(t, err)
-	factory, err := (&wafPluginConfigFactory{}).Create(configHandle, config)
-	stderrLogOnCleanup(t)
-	require.Nil(t, factory)
-	require.Error(t, err)
+	stderr := captureStderr(t, func() {
+		factory, createErr := (&wafPluginConfigFactory{}).Create(configHandle, config)
+		stderrLogOnCleanup(t)
+		require.Nil(t, factory)
+		require.Error(t, createErr)
+	})
+	require.NotContains(t, stderr, "create-refusal-counted")
 }
 
 func Test_CreateLogsParseWarnThroughEnvoy(t *testing.T) {
+	const warning = "RESPONSE_ONLY mode is deprecated"
+	config, err := json.Marshal(map[string]any{
+		"log_to_envoy": true, "directives": []string{"SecRuleEngine On"}, "mode": "RESPONSE_ONLY",
+	})
+	require.NoError(t, err)
 	ctrl := gomock.NewController(t)
-	configHandle := mocks.NewMockHttpFilterConfigHandle(ctrl)
-	// The first Create: no handle is installed yet. The configuration's own warning, logged while it is parsed and
-	// before the WAF is built, goes through Envoy too.
-	logger.UseEnvoyLog(nil)
-	configHandle.EXPECT().Log(shared.LogLevelWarn, "%s", gomock.Cond(func(line any) bool {
-		s, ok := line.(string)
-		return ok && strings.Contains(s, "RESPONSE_ONLY mode is deprecated")
-	})).Times(1)
-	configHandle.EXPECT().Log(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-	expectConfigLoaded(configHandle)
-	configHandle.EXPECT().DefineCounter(gomock.Any(), gomock.Any()).Return(shared.MetricID(1), shared.MetricsSuccess).AnyTimes()
-	configHandle.EXPECT().DefineCounter(gomock.Any()).Return(shared.MetricID(1), shared.MetricsSuccess).AnyTimes()
-	configHandle.EXPECT().DefineHistogram(gomock.Any()).Return(shared.MetricID(2), shared.MetricsSuccess).AnyTimes()
-	configHandle.EXPECT().DefineGauge(gomock.Any()).Return(shared.MetricID(3), shared.MetricsSuccess).AnyTimes()
 
-	config, err := json.Marshal(map[string]any{"directives": []string{"SecRuleEngine On"}, "mode": "RESPONSE_ONLY"})
-	require.NoError(t, err)
-	_, err = (&wafPluginConfigFactory{}).Create(configHandle, config)
-	stderrLogOnCleanup(t)
-	require.NoError(t, err)
+	// The first configuration that sets log_to_envoy: its own warning, logged while it is parsed, goes to stderr,
+	// because the setting is not known before. Its handle must not get the warning.
+	logger.UseEnvoyLog(nil)
+	first := newLogTestConfigHandle(ctrl, warning, expectConfigLoaded)
+	stderr := captureStderr(t, func() {
+		_, err = (&wafPluginConfigFactory{}).Create(first, config)
+		stderrLogOnCleanup(t)
+		require.NoError(t, err)
+	})
+	require.Contains(t, stderr, warning)
+
+	// A later configuration: the handle it installs before parsing it gets the warning, and stderr nothing.
+	later := newLogTestConfigHandle(ctrl, warning, expectConfigLoaded)
+	later.EXPECT().Log(shared.LogLevelWarn, "%s", containing(warning)).Times(1)
+	stderr = captureStderr(t, func() {
+		_, err = (&wafPluginConfigFactory{}).Create(later, config)
+		require.NoError(t, err)
+	})
+	require.NotContains(t, stderr, warning)
 }
 
 func Test_EnlargeBufferLimitIfNeeded(t *testing.T) {

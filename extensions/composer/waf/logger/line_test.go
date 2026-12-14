@@ -39,3 +39,20 @@ func TestLogLine_BeforeInstall(t *testing.T) {
 	LogLine(shared.LogLevelInfo, "a %27 line")
 	require.Equal(t, "a %27 line\n", out.String())
 }
+
+func TestLogLine_WithoutLogEntriesToEnvoy(t *testing.T) {
+	// The handle that every filter config's Create installs is enough: the audit writer does not need log_to_envoy.
+	f := &fakeEnvoy{}
+	UseEnvoyLog(f)
+	t.Cleanup(func() { UseEnvoyLog(nil) })
+	var out bytes.Buffer
+	prev := lineFallback
+	lineFallback = &out
+	t.Cleanup(func() { lineFallback = prev })
+	LogLine(shared.LogLevelInfo, "waf-audit {}")
+
+	calls := f.get()
+	require.Len(t, calls, 1)
+	require.Equal(t, "waf-audit {}", calls[0].message)
+	require.Empty(t, out.String())
+}

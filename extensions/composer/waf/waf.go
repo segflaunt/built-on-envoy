@@ -78,8 +78,8 @@ type wafPluginConfigFactory struct {
 }
 
 func (f *wafPluginConfigFactory) Create(handle shared.HttpFilterConfigHandle, unparsedConfig []byte) (shared.HttpFilterFactory, error) {
-	// Log through Envoy from here on, so Envoy is the only writer on its log stream. The WAF built below logs through
-	// it already.
+	// Installed first: the envoy audit log writer logs through it, and so do the WAF's own log lines once a
+	// configuration sets log_to_envoy, so that Envoy is the only writer on its log stream.
 	logger.UseEnvoyLog(handle)
 
 	var cfg config
@@ -92,6 +92,12 @@ func (f *wafPluginConfigFactory) Create(handle shared.HttpFilterConfigHandle, un
 		if cfg, err = parseConfig(unparsedConfig, logger.GetLogger()); err != nil {
 			recordConfigLoadFailed(handle, loadFailed, configLoadFailureConfig)
 			return nil, err
+		}
+		// The logger is one per process: the first configuration that sets log_to_envoy turns it on for every WAF
+		// filter until the process exits. What was logged while parsing that configuration went to stderr, because the
+		// setting is not known before; what the WAF build below logs goes through Envoy, even if it refuses the WAF.
+		if cfg.logToEnvoy {
+			logger.LogEntriesToEnvoy()
 		}
 		if wafConfig, err = waf.GetOrCreateSharedWAFFromConfig(cfg.engine, logger.GetLogger()); err != nil {
 			recordConfigLoadFailed(handle, loadFailed, sharedWAFFailure(err))
